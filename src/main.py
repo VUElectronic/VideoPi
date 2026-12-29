@@ -187,7 +187,7 @@ def main():
     player = VLCPlayer()
 
     try:
-        player.set_videos(videos)
+        # player.set_videos(videos)
         player.load_list(videos)
         player.play_file(videos[0])
 
