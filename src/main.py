@@ -6,7 +6,6 @@ import vlc as vlc
 from ble import BLE
 from voice import SpeechToText
 
-player = None
 
 def video_files():
     if not config.VIDEO_DIR.is_dir():
@@ -32,6 +31,7 @@ def resolve_video(filename):
 
 
 def on_ble_write(value, _options):
+    global videos
     try:
 
         command = bytes(value).decode(
@@ -52,7 +52,6 @@ def on_ble_write(value, _options):
                 raise ValueError("Filename missing")
 
             if argument.isdigit():
-                videos = video_files()
                 index = int(argument)
                 if index >= 0 and index <= len(videos):
                     player.play_file(videos[index])
@@ -172,16 +171,18 @@ def execute_command(text, status_queue=None):
 
     player.play_file(video)
 
+player = None
+videos = video_files()
 
 def main():
-    
     global player
+    global videos
     if config.VIDEO_LOOPER:
         vlc.loop_dir(config.VIDEO_DIR)
         return
 
     player = vlc.VLCPlayer()
-    videos = video_files()
+    
     if not videos:
         raise RuntimeError(f"No video files found in video directory: {config.VIDEO_DIR}")
     player.play_file(videos[0])
