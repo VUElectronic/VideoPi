@@ -150,7 +150,7 @@ def parse_command(text):
     text = re.sub(r"^(play|open|start)\s+", "", text)
     text = re.sub(r"\s+mp4$", "", text)
 
-    for video in get_video_files():
+    for video in get_video_files(config.VIDEO_DIR):
         if normalize_command(video.stem) == text:
             return video
 
@@ -170,7 +170,7 @@ def execute_command(text, status_queue=None):
     player.play_file(video)
 
 player = None
-videos = get_video_files()
+videos = get_video_files(config.VIDEO_DIR)
 
 def main():
     global player, videos
