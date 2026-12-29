@@ -185,6 +185,8 @@ def main():
 
         if config.RUN_VOICE:
             SpeechToText(None, execute_command).run()
+        else:
+            player.play_file(video_files()[0])
     finally:
         player.close()
 
