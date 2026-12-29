@@ -1,8 +1,8 @@
 import re
 import json
-import config
+import config as config
 from pathlib import Path
-import vlc
+import vlc as vlc
 from ble import BLE
 from voice import SpeechToText
 

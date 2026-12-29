@@ -12,7 +12,7 @@ import signal
 
 from moonshine_voice import MicTranscriber, ModelArch
 
-import config
+import config as config
 
 
 # ============================================
