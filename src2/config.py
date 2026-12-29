@@ -26,6 +26,8 @@ VLC_EXTRA_ARGS = [
     ]     # extra VLC options, if needed
 
 
+VOICE_MATCH = 0.7       # lower = more forgiving, higher = stricter
+
 # Speech
 LANGUAGE = "en"
 MODEL_SIZE = "SMALL_STREAMING"
@@ -38,7 +40,6 @@ KEYTERM_BOOST = 2.0
 VAD_THRESHOLD = 0.5
 TRANSCRIPTION_INTERVAL = 0.5
 NEGATIVE_SPEECH_CORRECTIONS = {
-    "of": "off",
     "put him": "podium",
     "flower": "floor",
 }

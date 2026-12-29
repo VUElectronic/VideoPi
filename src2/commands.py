@@ -1,6 +1,6 @@
 import logging
 import re
-
+from difflib import SequenceMatcher
 import config
 from player import get_video_files
 
@@ -37,6 +37,43 @@ def resolve_video(filename):
     if path.suffix.lower() not in config.VIDEO_EXTENSIONS:
         raise ValueError(f"Unsupported video format: {filename}")
     return path
+
+
+def find_video(name, fuzzy):
+    videos = {
+        normalize(video.stem): video
+        for video in get_video_files(config.VIDEO_DIR)
+    }
+    if name in videos:
+        return videos[name]
+
+    # "pumasuede" and "puma suede" count as the same name
+    squashed = name.replace(" ", "")
+    for title, video in videos.items():
+        if title.replace(" ", "") == squashed:
+            return video
+
+    if not fuzzy:
+        return None
+
+    # Numbers and on/off must match exactly: "floor 1" is never "floor 2"
+    def key_words(text):
+        return re.findall(r"\d+|\bon\b|\boff\b", text)
+
+    scores = sorted(
+        (
+            (SequenceMatcher(None, squashed, title.replace(" ", "")).ratio(), title)
+            for title in videos
+            if key_words(title) == key_words(name)
+        ),
+        reverse=True,
+    )
+    if not scores or scores[0][0] < config.VOICE_MATCH:
+        return None
+    if len(scores) > 1 and scores[0][0] - scores[1][0] < 0.1:
+        log.info("Voice: %r is too close to more than one video", name)
+        return None
+    return videos[scores[0][1]]
 
 
 class Commands:
@@ -87,22 +124,27 @@ class Commands:
     def handle_voice(self, text):
         try:
             spoken = normalize(text)
-            name = re.sub(r"^(play|open|start) ", "", spoken)
-            name = re.sub(r" mp4$", "", name)
+            match = re.search(r"\b(?:play|open|start) (.+)", spoken)
+            name = match.group(1) if match else spoken
+            name = re.sub(r"( dot)? m ?p ?4$", "", name)  # "dot mp4"
 
-            for video in get_video_files(config.VIDEO_DIR):
-                if normalize(video.stem) == name:
-                    self.player.play(video)
-                    log.info("Voice: playing %s", video.name)
-                    return
-
-            action = re.sub(r" video$", "", spoken)
+            action = re.sub(r" video$", "", name)
             if action == "play":
                 action = "resume"
-            if action in self.simple:
+
+            # An exact video name wins, then controls, then a close match.
+            video = find_video(name, fuzzy=False)
+            if video is None and action in self.simple:
                 self.simple[action]()
                 log.info("Voice: %s", action)
-            else:
+                return
+            if video is None and match:
+                video = find_video(name, fuzzy=True)
+
+            if video is None:
                 log.info("Voice: no match for %r", text)
+                return
+            self.player.play(video)
+            log.info("Voice: playing %s", video.name)
         except (ValueError, OSError, RuntimeError) as error:
             log.warning("Voice command failed: %s", error)

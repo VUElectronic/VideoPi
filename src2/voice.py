@@ -12,6 +12,7 @@ import time
 from moonshine_voice import MicTranscriber, ModelArch
 
 import config
+from player import get_video_files
 
 log = logging.getLogger(__name__)
 
@@ -29,6 +30,11 @@ class SpeechToText:
             self.lines.put(text)
 
     def _load(self):
+        names = [
+            video.stem.replace("_", " ").replace("-", " ")
+            for video in get_video_files(config.VIDEO_DIR)
+        ]
+        keyterms = ", ".join([config.KEYTERMS, *names])
         log.info("Loading Moonshine %s...", config.MODEL_SIZE)
         mic = (
             MicTranscriber()
@@ -42,7 +48,7 @@ class SpeechToText:
                 "decode_incomplete_lines": False,
                 "return_audio_data": False,
                 "use_speculative_decoding": True,
-                "keyterms": config.KEYTERMS,
+                "keyterms": keyterms,
                 "keyterm_boost": config.KEYTERM_BOOST,
                 "vad_threshold": config.VAD_THRESHOLD,
             })
