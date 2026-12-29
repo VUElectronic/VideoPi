@@ -27,6 +27,8 @@ class VLCPlayer:
         self.process = None
         self.socket = None
         self.closed = False
+        self.all_videos = []
+        self.playlist_videos = []
 
         self.start_vlc()
 
@@ -113,6 +115,37 @@ class VLCPlayer:
                 self.socket = None
 
                 raise RuntimeError("VLC socket communication failed")
+    
+    def _replace_playlist(self, paths, *, loop):
+        videos = [Path(path).resolve() for path in paths]
+
+        for video in videos:
+            if not video.is_file():
+                raise FileNotFoundError(f"Video not found: {video}")
+
+        with self.lock:
+            self.send("repeat off")
+            self.send("loop off")
+            self.send("clear")
+            self.playlist_videos = []
+
+            for video in videos:
+                self.send(f"add {video.as_uri()}")
+                self.playlist_videos.append(video)
+
+            if videos and loop:
+                self.send("loop on")
+
+
+    def set_videos(self, paths):
+        videos = [Path(path).resolve() for path in paths]
+
+        for video in videos:
+            if not video.is_file():
+                raise FileNotFoundError(f"Video not found: {video}")
+
+        self.all_videos = videos
+
 
     def play_file(self, path):
         video = Path(path).resolve()
@@ -120,30 +153,28 @@ class VLCPlayer:
             raise FileNotFoundError(f"Video not found: {video}")
 
         with self.lock:
-            self.send("clear")
-            self.send(f"add {video.as_uri()}")
+            if video not in self.playlist_videos:
+                # Append without clearing the currently playing video.
+                self.send(f"add {video.as_uri()}")
+                self.playlist_videos.append(video)
+
+            index = self.playlist_videos.index(video)
+            self.send("loop off")
             self.send("repeat on")
+            self.send(f"goto {index + 1}")
+
 
     def play_list(self, paths):
-
-        videos = [Path(path).resolve() for path in paths]
-
-        with self.lock:
-            self.send("clear")
-
-            for video in videos:
-                self.send(f"add {video.as_uri()}")
-
-            if videos:
-                self.send("loop on")
-
-    def add_que(self, path):
-        video = Path(path).resolve()
-
-        with self.lock:
-            self.send(f"add {video.as_uri()}")
+        # Plays exactly these videos once, in the supplied order.
+        self._replace_playlist(paths, loop=False)
 
 
+    def play_all(self):
+        if not self.all_videos:
+            raise RuntimeError("No videos are available to play")
+
+        # Plays the full library repeatedly.
+        self._replace_playlist(self.all_videos, loop=True)
     def pause(self):
         self.send("pause")
 
@@ -241,8 +272,8 @@ def loop_dir(dir):
         raise RuntimeError(f"No videos found in: {dir}")
 
     player = VLCPlayer()
-
-    player.play_list(videos)
+    player.set_videos(videos)
+    player.play_all()
 
 
 

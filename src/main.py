@@ -182,10 +182,21 @@ def main():
         return
 
     player = vlc.VLCPlayer()
-    
+
     if not videos:
-        raise RuntimeError(f"No video files found in video directory: {config.VIDEO_DIR}")
-    player.play_file(videos[0])
+        raise RuntimeError(
+            f"No video files found in video directory: {config.VIDEO_DIR}"
+        )
+
+    try:
+        player.set_videos(videos)
+        player.play_list(videos)
+        player.play_file(videos[0])
+
+        # Keep the existing BLE/voice startup code here.
+    finally:
+        player.close()
+    
     try:
         if config.RUN_BLE:
             ble = BLE(
