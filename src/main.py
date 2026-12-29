@@ -173,6 +173,10 @@ def main():
         return
 
     player = vlc.VLCPlayer()
+    videos = video_files()
+    if not videos:
+        raise RuntimeError(f"No video files found in video directory: {config.VIDEO_DIR}")
+    player.play_file(videos[0])
     try:
         if config.RUN_BLE:
             ble = BLE(
@@ -185,8 +189,7 @@ def main():
 
         if config.RUN_VOICE:
             SpeechToText(None, execute_command).run()
-        else:
-            player.play_file(video_files()[0])
+        
     finally:
         player.close()
 
