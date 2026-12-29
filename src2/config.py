@@ -5,8 +5,8 @@ VIDEO_EXTENSIONS = {".mp4", ".mkv", ".mov", ".m4v", ".ts", ".avi"}
 
 # Modes
 RUN_VOICE = False
-RUN_BLE = True
-VIDEO_LOOPER = False    # True = loop the whole folder, no BLE or voice
+RUN_BLE = False
+VIDEO_LOOPER = True    # True = loop the whole folder, no BLE or voice
 
 # Playback
 HWDEC = "drm"           # the Pi's hardware H.265 decoder
