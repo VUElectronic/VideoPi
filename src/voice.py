@@ -1,84 +1,45 @@
-
 import os
 
-# Limit unnecessary numerical-library threads.
-os.environ["OMP_NUM_THREADS"] = "4"
-os.environ["OPENBLAS_NUM_THREADS"] = "1"
+# Must be set before the speech library loads.
+os.environ.setdefault("OMP_NUM_THREADS", "4")
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
 
-
-import time
+import logging
 import queue
-import signal
+import threading
+import time
 
 from moonshine_voice import MicTranscriber, ModelArch
 
-import config as config
+import config
+from player import get_video_files
 
+log = logging.getLogger(__name__)
 
-# ============================================
-# SHARED COMMAND STATE
-# ============================================
-
-last_command = None
-last_command_time = 0
-
-def publish_status(status_queue, message):
-    if status_queue is not None:
-        status_queue.put(message)
-
-
-# ============================================
-# SPEECH-TO-TEXT
-# ============================================
 
 class SpeechToText:
-    def __init__(self, status_queue=None, command_callback=None):
-        self.status_queue = status_queue
+    def __init__(self, command_callback):
         self.command_callback = command_callback
-        self.transcript_queue = queue.Queue()
-        self.pending_command_words = []
-        self.running = False
-        self.mic = None
-        self.command_session_deadline = None
+        self.lines = queue.Queue()
+        self.last_text = None
+        self.last_time = 0.0
 
-    @staticmethod
-    def get_model_arch():
-        candidates = (
-            "SMALL_STREAMING",
-            "SmallStreaming",
-            "small_streaming"
-        )
-        for name in candidates:
-            if hasattr(ModelArch, name):
-                return getattr(ModelArch, name)
-
-        raise RuntimeError(
-            "Small Streaming architecture not found. "
-            f"Available: {dir(ModelArch)}"
-        )
-
-    def on_transcription(self, line):
+    def _on_line(self, line):
         text = line.text.strip()
         if text:
-            self.transcript_queue.put(text)
+            self.lines.put(text)
 
-    def handle_transcription(self, text):
-        if config.SHOW_TRANSCRIPT:
-            print("\nRecognized speech:", text)
-
-        if self.command_callback is not None:
-            self.command_callback(text)
-            
-    @staticmethod
-    def on_transcription_error(error):
-        print("\nMoonshine error:", error)
-
-    def load(self):
-        print("\nLoading Moonshine Small Streaming...")
-        self.mic = (
+    def _load(self):
+        names = [
+            video.stem.replace("_", " ").replace("-", " ")
+            for video in get_video_files(config.VIDEO_DIR)
+        ]
+        keyterms = ", ".join([config.KEYTERMS, *names])
+        log.info("Loading Moonshine %s...", config.MODEL_SIZE)
+        mic = (
             MicTranscriber()
             .language(config.LANGUAGE)
-            .model_arch(self.get_model_arch())
+            .model_arch(getattr(ModelArch, config.MODEL_SIZE))
             .samplerate(config.MIC_SAMPLE_RATE)
             .channels(config.MIC_CHANNELS)
             .blocksize(1024)
@@ -87,74 +48,51 @@ class SpeechToText:
                 "decode_incomplete_lines": False,
                 "return_audio_data": False,
                 "use_speculative_decoding": True,
-                "keyterms": config.KEYTERMS,
+                "keyterms": keyterms,
                 "keyterm_boost": config.KEYTERM_BOOST,
-                "vad_threshold": config.VAD_THRESHOLD
+                "vad_threshold": config.VAD_THRESHOLD,
             })
-            .on_line(self.on_transcription)
-            .on_error(self.on_transcription_error)
+            .on_line(self._on_line)
+            .on_error(lambda error: log.error("Moonshine: %s", error))
         )
-        self.mic.load()
-        print("Moonshine loaded successfully.")
+        if config.MIC_DEVICE is not None:
+            mic = mic.device(config.MIC_DEVICE)
+        mic.load()
+        return mic
 
-    def shutdown(self, signum=None, frame=None):
-        self.running = False
+    def _is_repeat(self, text):
+        now = time.monotonic()
+        repeat = (
+            text == self.last_text
+            and now - self.last_time < config.COMMAND_COOLDOWN
+        )
+        self.last_text, self.last_time = text, now
+        return repeat
 
-    def run(self):
-        print("\n===================================")
-        print("VOICE AUTOMATION")
-        print("===================================")
-        publish_status(self.status_queue, "Starting voice recognition...")
-
-        self.running = True
-        signal.signal(signal.SIGINT, self.shutdown)
-        signal.signal(signal.SIGTERM, self.shutdown)
-
+    def run(self, stop):
+        mic = self._load()
         try:
-            self.load()
-            self.mic.start()
-            publish_status(self.status_queue, "Ready - listening for speech")
-            print("\nSystem ready. Listening for speech...")
-
-            while self.running:
-                now = time.monotonic()
-                if (
-                    self.command_session_deadline is not None
-                    and now >= self.command_session_deadline
-                ):
-                    self.pending_command_words.clear()
-                    self.command_session_deadline = None
-                    publish_status(
-                        self.status_queue,
-                        "Command session expired - listening for speech"
-                    )
-                    print("\nCommand session expired.")
-
+            mic.start()
+            log.info("Listening for speech")
+            while not stop.is_set():
                 try:
-                    text = self.transcript_queue.get(timeout=0.2)
+                    text = self.lines.get(timeout=0.2)
                 except queue.Empty:
                     continue
-
-                self.handle_transcription(text)
+                if config.SHOW_TRANSCRIPT:
+                    log.info("Heard: %s", text)
+                if not self._is_repeat(text):
+                    self.command_callback(text)
         finally:
-            print("\nShutting down...")
-            if self.mic is not None:
-                try:
-                    self.mic.stop()
-                finally:
-                    self.mic.close()
-            print("Application stopped.")
-
-
-# ============================================
-# MAIN
-# ============================================
-def execute_command(text):
-    print("\nRecognized speech:", text)
-
-def main():
-    SpeechToText(None, execute_command).run()
+            try:
+                mic.stop()
+            finally:
+                mic.close()
 
 
 if __name__ == "__main__":
-    main()
+    logging.basicConfig(level=logging.INFO)
+    try:
+        SpeechToText(lambda text: None).run(threading.Event())
+    except KeyboardInterrupt:
+        pass

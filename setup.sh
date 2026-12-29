@@ -5,11 +5,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 sudo apt update
-# sudo apt install -y mpv python3-dbus python3-gi python3-venv \
-#     bluetooth bluez libportaudio2
 
-# sudo apt install -y mpv libmpv-dev python3-pip
-# pip install python-mpv --break-system-packages
 sudo apt install -y vlc-bin vlc-plugin-base
 
 

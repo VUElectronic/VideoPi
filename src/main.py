@@ -1,209 +1,72 @@
-import re
-import config as config
-from vlc import VLCPlayer, get_video_files, loop_dir
-from ble import BLE
-from voice import SpeechToText
+import logging
+import signal
+import threading
+
+import config
+from commands import Commands
+from player import Player, get_video_files
+
+log = logging.getLogger("main")
 
 
-# def video_files():
-#     if not config.VIDEO_DIR.is_dir():
-#         raise RuntimeError(f"Video directory does not exist: {config.VIDEO_DIR}")
-
-#     return sorted(
-#         path.resolve()
-#         for path in config.VIDEO_DIR.iterdir()
-#         if path.is_file() and path.suffix.lower() in config.VIDEO_EXTENSIONS
-#     )
-
-
-def resolve_video(filename):
-    root = config.VIDEO_DIR.resolve()
-    path = (root / filename).resolve()
-
-    if path.parent != root or not path.is_file():
-        raise ValueError(f"Video not found in video directory: {filename}")
-    if path.suffix.lower() not in config.VIDEO_EXTENSIONS:
-        raise ValueError(f"Unsupported video format: {filename}")
-
-    return path
-
-
-def on_ble_write(value, _options):
-    global videos
+def run_voice(callback, stop):
     try:
+        from voice import SpeechToText  # loaded only when needed
+        SpeechToText(callback).run(stop)
+    except Exception:
+        log.exception("Voice control failed; video keeps playing")
 
-        command = bytes(value).decode(
-            "utf-8"
-        ).strip()
-
-        if not command:
-            raise ValueError("Empty command")
-
-        parts = command.split(maxsplit=1)
-
-        action = parts[0].lower()
-        argument = parts[1].strip() if len(parts) > 1 else ""
-
-        if action == "play":
-
-            if not argument:
-                raise ValueError("Filename missing")
-
-            if argument.isdigit():
-                index = int(argument)
-                if 0 <= index < len(videos):
-                    player.play_file(videos[index])
-                else:
-                    raise ValueError("Video index out of range")
-            else:
-                player.play_file(resolve_video(argument))
-
-        elif action == "pause":
-            player.pause()
-
-        elif action == "resume":
-            player.resume()
-
-        elif action == "stop":
-            player.stop()
-
-        elif action == "next":
-            player.next()
-
-        elif action == "previous":
-            player.previous()
-
-        elif action == "volume":
-
-            if not argument:
-                raise ValueError("Volume missing")
-
-            player.volume(argument)
-
-        elif action == "mute":
-            player.mute()
-
-        elif action == "status":
-            player.status()
-
-        else:
-
-            raise ValueError(
-                "Unknown command"
-            )
-
-        print(
-            f"BLE command handled: {command}",
-            flush=True
-        )
-
-    except (
-        UnicodeDecodeError,
-        ValueError,
-        OSError,
-        RuntimeError
-    ) as error:
-
-        print(
-            f"BLE command rejected: {error}",
-            flush=True
-        )
-
-def apply_negative_speech_corrections(text):
-    corrections = {}
-    for incorrect, corrected in config.NEGATIVE_SPEECH_CORRECTIONS.items():
-        # incorrect = normalize_speech_text(incorrect)
-        # corrected = normalize_speech_text(corrected)
-        if not incorrect or not corrected:
-            raise ValueError("Speech corrections must have non-empty phrases")
-        corrections[incorrect] = corrected
-
-    if not corrections:
-        return text
-
-    alternatives = sorted(
-        corrections,
-        key=lambda phrase: (len(phrase.split()), len(phrase)),
-        reverse=True
-    )
-    pattern = re.compile(
-        r"(?<![a-z0-9])(?:"
-        + "|".join(
-            r"\s+".join(re.escape(word) for word in phrase.split())
-            for phrase in alternatives
-        )
-        + r")(?![a-z0-9])"
-    )
-
-    return pattern.sub(
-        lambda match: corrections[" ".join(match.group(0).split())],
-        text
-    )
-
-def normalize_command(text):
-    text = text.lower().strip()
-    text = re.sub(r"[^a-z0-9 ]", " ", text)
-    return re.sub(r"\s+", " ", text).strip()
-
-def parse_command(text):
-    text = apply_negative_speech_corrections(normalize_command(text))
-    text = re.sub(r"^(play|open|start)\s+", "", text)
-    text = re.sub(r"\s+mp4$", "", text)
-
-    for video in get_video_files(config.VIDEO_DIR):
-        if normalize_command(video.stem) == text:
-            return video
-
-    return None
-
-def execute_command(text, status_queue=None):
-    print("\nRecognized speech:", text)
-
-    video = parse_command(text)
-    if video is None:
-        print("Command not recognized or incomplete.")
-        return
-
-    if player is None:
-        raise RuntimeError("VLC player has not been initialized")
-
-    player.play_file(video)
-
-player = None
-videos = get_video_files(config.VIDEO_DIR)
 
 def main():
-    global player, videos
+    logging.basicConfig(
+        level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s"
+    )
 
-    if config.VIDEO_LOOPER:
-        loop_dir(config.VIDEO_DIR)
-        return
-
+    videos = get_video_files(config.VIDEO_DIR)
     if not videos:
-        raise RuntimeError(
-            f"No video files found in video directory: {config.VIDEO_DIR}"
-        )
+        raise SystemExit(f"No video files found in {config.VIDEO_DIR}")
 
-    player = VLCPlayer()
+    stop = threading.Event()
+    ble = None
+    voice_thread = None
 
+    def shutdown(*_):
+        stop.set()
+        if ble is not None:
+            ble.stop()
+
+    signal.signal(signal.SIGINT, shutdown)
+    signal.signal(signal.SIGTERM, shutdown)
+
+    player = Player(videos, loop_all=config.VIDEO_LOOPER)
     try:
-        # player.set_videos(videos)
-        player.load_list(videos)
-        player.play_file(videos[0])
+        controls_on = not config.VIDEO_LOOPER
+        commands = Commands(player)
 
-        if config.RUN_BLE:
+        if controls_on and config.RUN_VOICE:
+            voice_thread = threading.Thread(
+                target=run_voice, args=(commands.handle_voice, stop), daemon=True
+            )
+            voice_thread.start()
+
+        if controls_on and config.RUN_BLE:
+            from ble import BLE
             ble = BLE(
                 config.DEVICE_NAME,
                 config.SERVICE_UUID,
                 config.COMMAND_UUID,
-                on_ble_write,
+                commands.handle_ble,
             )
-            ble.publish()
-
-        if config.RUN_VOICE:
-            SpeechToText(None, execute_command).run()
+            if not stop.is_set():
+                ble.publish()  # blocks until ble.stop()
+        else:
+            stop.wait()
     finally:
+        stop.set()
+        if voice_thread is not None:
+            voice_thread.join(timeout=5)
         player.close()
+
 
 if __name__ == "__main__":
     main()
