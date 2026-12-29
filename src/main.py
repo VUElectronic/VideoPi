@@ -51,7 +51,15 @@ def on_ble_write(value, _options):
             if not argument:
                 raise ValueError("Filename missing")
 
-            player.play_file(resolve_video(argument))
+            if argument.isdigit():
+                videos = video_files()
+                index = int(argument)
+                if index >= 0 and index <= len(videos):
+                    player.play_file(videos[index])
+                else:
+                    raise ValueError("Video index out of range")
+            else:
+                player.play_file(resolve_video(argument))
 
         elif action == "pause":
             player.pause()
