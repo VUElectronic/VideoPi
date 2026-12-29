@@ -1,21 +1,19 @@
 import re
-import json
 import config as config
-from pathlib import Path
-import vlc as vlc
+from vlc import VLCPlayer, get_video_files, loop_dir
 from ble import BLE
 from voice import SpeechToText
 
 
-def video_files():
-    if not config.VIDEO_DIR.is_dir():
-        raise RuntimeError(f"Video directory does not exist: {config.VIDEO_DIR}")
+# def video_files():
+#     if not config.VIDEO_DIR.is_dir():
+#         raise RuntimeError(f"Video directory does not exist: {config.VIDEO_DIR}")
 
-    return sorted(
-        path.resolve()
-        for path in config.VIDEO_DIR.iterdir()
-        if path.is_file() and path.suffix.lower() in config.VIDEO_EXTENSIONS
-    )
+#     return sorted(
+#         path.resolve()
+#         for path in config.VIDEO_DIR.iterdir()
+#         if path.is_file() and path.suffix.lower() in config.VIDEO_EXTENSIONS
+#     )
 
 
 def resolve_video(filename):
@@ -53,7 +51,7 @@ def on_ble_write(value, _options):
 
             if argument.isdigit():
                 index = int(argument)
-                if index >= 0 and index <= len(videos):
+                if 0 <= index < len(videos):
                     player.play_file(videos[index])
                 else:
                     raise ValueError("Video index out of range")
@@ -152,7 +150,7 @@ def parse_command(text):
     text = re.sub(r"^(play|open|start)\s+", "", text)
     text = re.sub(r"\s+mp4$", "", text)
 
-    for video in video_files():
+    for video in get_video_files():
         if normalize_command(video.stem) == text:
             return video
 
@@ -172,32 +170,27 @@ def execute_command(text, status_queue=None):
     player.play_file(video)
 
 player = None
-videos = video_files()
+videos = get_video_files()
 
 def main():
-    global player
-    global videos
-    if config.VIDEO_LOOPER:
-        vlc.loop_dir(config.VIDEO_DIR)
-        return
+    global player, videos
 
-    player = vlc.VLCPlayer()
+    if config.VIDEO_LOOPER:
+        loop_dir(config.VIDEO_DIR)
+        return
 
     if not videos:
         raise RuntimeError(
             f"No video files found in video directory: {config.VIDEO_DIR}"
         )
 
+    player = VLCPlayer()
+
     try:
         player.set_videos(videos)
-        player.play_list(videos)
+        player.load_list(videos)
         player.play_file(videos[0])
 
-        # Keep the existing BLE/voice startup code here.
-    finally:
-        player.close()
-    
-    try:
         if config.RUN_BLE:
             ble = BLE(
                 config.DEVICE_NAME,
@@ -209,7 +202,6 @@ def main():
 
         if config.RUN_VOICE:
             SpeechToText(None, execute_command).run()
-        
     finally:
         player.close()
 

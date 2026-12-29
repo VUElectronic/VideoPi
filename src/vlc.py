@@ -1,7 +1,6 @@
 
 
 import os
-import signal
 import socket
 import subprocess
 import threading
@@ -164,7 +163,7 @@ class VLCPlayer:
             self.send(f"goto {index + 1}")
 
 
-    def play_list(self, paths):
+    def load_list(self, paths):
         # Plays exactly these videos once, in the supplied order.
         self._replace_playlist(paths, loop=False)
 
@@ -250,6 +249,15 @@ class VLCPlayer:
             except FileNotFoundError:
                 pass
 
+def get_video_files(video_dir):
+    if not video_dir.is_dir():
+        raise RuntimeError(f"Video directory does not exist: {video_dir}")
+
+    return sorted(
+        path.resolve()
+        for path in video_dir.iterdir()
+        if path.is_file() and path.suffix.lower() in VIDEO_EXTENSIONS
+    )
 
 # --------------------------------------------------
 # MAIN APPLICATION
@@ -257,16 +265,7 @@ class VLCPlayer:
 
 def loop_dir(dir):
 
-    if not dir.is_dir():
-        raise RuntimeError(
-            f"Video directory does not exist: {dir}"
-        )
-
-    videos = sorted(
-        path.resolve()
-        for path in dir.iterdir()
-        if path.is_file() and path.suffix.lower() in VIDEO_EXTENSIONS
-    )
+    videos = get_video_files(dir)
 
     if not videos:
         raise RuntimeError(f"No videos found in: {dir}")
