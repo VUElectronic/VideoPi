@@ -18,7 +18,13 @@ MPV_EXTRA_ARGS = [
     "--drm-connector=HDMI-A-1",
     "--drm-mode=3840x2160@25",   # matches your 25 fps video
     "--ao=alsa",
-]
+    ]
+
+VLC_EXTRA_ARGS = [
+    "--vout=drm_vout", 
+    "--aout=alsa"
+    ]     # extra VLC options, if needed
+
 
 # Speech
 LANGUAGE = "en"

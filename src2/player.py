@@ -1,4 +1,3 @@
-import json
 import logging
 import os
 import socket
@@ -11,10 +10,9 @@ import config
 
 log = logging.getLogger(__name__)
 
-SOCKET_PATH = f"/tmp/video_player_{os.getuid()}.sock"
+SOCKET_PATH = f"/tmp/video_player_vlc_{os.getuid()}.sock"
 START_TIMEOUT = 15
 RESTART_DELAY = 2
-WARM_BYTES = 8 * 1024 * 1024
 
 
 def get_video_files(video_dir):
@@ -27,31 +25,21 @@ def get_video_files(video_dir):
     )
 
 
-def warm_cache(path):
-    """Ask Linux to load the start of a file into RAM so it opens faster."""
-    try:
-        fd = os.open(path, os.O_RDONLY)
-        try:
-            os.posix_fadvise(fd, 0, WARM_BYTES, os.POSIX_FADV_WILLNEED)
-        finally:
-            os.close(fd)
-    except OSError as error:
-        log.warning("Could not pre-read %s: %s", path, error)
-
-
 class Player:
-    """One long-lived mpv process, controlled over its JSON socket."""
+    """One long-lived VLC process, controlled over its socket."""
 
     def __init__(self, videos, loop_all=False):
         self._videos = [Path(video).resolve() for video in videos]
         self._loop_all = loop_all
         self._index = 0
+        self._paused = False
+        self._stopped = False
+        self._muted = False
+        self._volume = 100
         self._lock = threading.RLock()
         self._closing = threading.Event()
         self._process = None
-
-        for video in self._videos:
-            warm_cache(video)
+        self._socket = None
 
         self._start()
         threading.Thread(target=self._watch, daemon=True).start()
@@ -60,171 +48,197 @@ class Player:
 
     def _start(self):
         Path(SOCKET_PATH).unlink(missing_ok=True)
+
+        if self._loop_all:
+            loop_args = ["--loop"]
+        else:
+            # input-repeat rewinds the open file instead of reopening it
+            loop_args = ["--repeat", "--input-repeat=65535"]
+
         self._process = subprocess.Popen(
             [
-                "mpv",
-                "--no-config",
+                "cvlc",
+                "--quiet",
                 "--fullscreen",
-                "--idle=yes",
-                "--force-window=yes",  # keep the window between files
-                "--prefetch-playlist=yes",
-                "--loop-playlist=inf",
-                f"--loop-file={'no' if self._loop_all else 'inf'}",
-                f"--playlist-start={self._index}",
-                f"--hwdec={config.HWDEC}",
-                "--no-osc",
-                "--osd-level=0",
-                "--cursor-autohide=always",
-                "--no-input-default-bindings",
-                "--input-terminal=no",
-                "--msg-level=all=error",
-                f"--input-ipc-server={SOCKET_PATH}",
-                *config.MPV_EXTRA_ARGS,
-                "--",
-                *map(str, self._videos),
+                "--no-video-title-show",
+                "--no-osd",
+                "--extraintf=oldrc",
+                "--rc-fake-tty",
+                f"--rc-unix={SOCKET_PATH}",
+                *loop_args,
+                *config.VLC_EXTRA_ARGS,
             ],
             stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
             start_new_session=True,
         )
+        self._socket = self._connect()
+        threading.Thread(
+            target=self._drain, args=(self._socket,), daemon=True
+        ).start()
 
+        for video in self._videos:
+            self._send(f"enqueue {video.as_uri()}")
+        self._paused = False
+        self._stopped = False
+        self._send(f"goto {self._index + 1}")
+
+    def _connect(self):
         deadline = time.monotonic() + START_TIMEOUT
         while time.monotonic() < deadline:
             if self._process.poll() is not None:
-                raise RuntimeError("mpv exited during startup")
+                raise RuntimeError("VLC exited during startup")
+            sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             try:
-                self._call("get_property", "mpv-version")
-                return
-            except RuntimeError:
-                time.sleep(0.05)
-
+                sock.connect(SOCKET_PATH)
+                return sock
+            except OSError:
+                sock.close()
+                time.sleep(0.1)
         self._process.kill()
-        raise RuntimeError("mpv did not become ready in time")
+        raise RuntimeError("VLC did not become ready in time")
+
+    @staticmethod
+    def _drain(sock):
+        """Read and discard VLC's replies so its socket never fills up."""
+        try:
+            while sock.recv(4096):
+                pass
+        except OSError:
+            pass
 
     def _watch(self):
-        """Restart mpv if it ever dies."""
+        """Restart VLC if it ever dies."""
         while True:
             self._process.wait()
             if self._closing.wait(RESTART_DELAY):
                 return
-            log.error("mpv stopped unexpectedly, restarting")
+            log.error("VLC stopped unexpectedly, restarting")
             with self._lock:
                 if self._closing.is_set():
                     return
+                if self._socket is not None:
+                    self._socket.close()
+                    self._socket = None
                 try:
                     self._start()
                 except (RuntimeError, OSError) as error:
                     log.error("Restart failed: %s", error)
 
-    def _call(self, *command):
-        request = json.dumps({"command": command, "request_id": 1}) + "\n"
+    def _send(self, command):
         with self._lock:
+            if self._socket is None:
+                raise RuntimeError("VLC is not running")
             try:
-                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
-                    sock.settimeout(3)
-                    sock.connect(SOCKET_PATH)
-                    sock.sendall(request.encode("utf-8"))
-                    with sock.makefile(
-                        "r", encoding="utf-8", errors="replace"
-                    ) as replies:
-                        for line in replies:
-                            reply = json.loads(line)
-                            if reply.get("request_id") == 1:
-                                break
-                        else:
-                            raise RuntimeError("mpv closed the connection")
+                self._socket.sendall((command + "\n").encode("utf-8"))
             except OSError as error:
-                raise RuntimeError(f"mpv is not reachable: {error}") from error
-
-        if reply.get("error") != "success":
-            raise RuntimeError(f"mpv rejected {command[0]}: {reply.get('error')}")
-        return reply.get("data")
+                raise RuntimeError(f"VLC is not reachable: {error}") from error
 
     # ---------- controls ----------
 
-    def _current(self):
-        """Index of the video on screen, or None when stopped."""
-        if self._call("get_property", "idle-active"):
-            return None
-        return self._call("get_property", "playlist-pos")
+    def _unpause(self):
+        # VLC can refuse other commands while paused, so unpause first.
+        if self._paused:
+            self._send("pause")  # VLC's pause is a toggle
+            self._paused = False
+            time.sleep(0.2)
 
     def play_index(self, index):
         with self._lock:
             if not 0 <= index < len(self._videos):
                 raise ValueError("Video index out of range")
-            self._call("set_property", "pause", False)
-            if self._current() == index:
-                self._call("seek", 0, "absolute+exact")
+            self._unpause()
+            if index == self._index and not self._stopped:
+                self._send("seek 0")
             else:
-                self._call("playlist-play-index", index)
+                self._send(f"goto {index + 1}")
             self._index = index
+            self._stopped = False
 
     def play(self, path):
         path = Path(path).resolve()
         with self._lock:
             if path not in self._videos:  # file added while running
-                self._call("loadfile", str(path), "append")
+                self._send(f"enqueue {path.as_uri()}")
                 self._videos.append(path)
             self.play_index(self._videos.index(path))
 
-    def _step(self, offset):
-        with self._lock:
-            current = self._current()
-            if current is None:
-                current = self._index
-            self.play_index((current + offset) % len(self._videos))
-
     def next(self):
-        self._step(1)
+        with self._lock:
+            self.play_index((self._index + 1) % len(self._videos))
 
     def previous(self):
-        self._step(-1)
+        with self._lock:
+            self.play_index((self._index - 1) % len(self._videos))
 
     def pause(self):
-        self._call("set_property", "pause", True)
+        with self._lock:
+            if not self._paused and not self._stopped:
+                self._send("pause")
+                self._paused = True
 
     def resume(self):
         with self._lock:
-            if self._current() is None:
+            if self._stopped:
                 self.play_index(self._index)
             else:
-                self._call("set_property", "pause", False)
+                self._unpause()
 
     def stop(self):
-        """Stop playback. The screen goes black on purpose here."""
-        self._call("stop", "keep-playlist")
+        with self._lock:
+            self._unpause()
+            self._send("stop")
+            self._stopped = True
+
+    def _send_volume(self, percent):
+        self._send(f"volume {round(percent * 256 / 100)}")  # 256 = 100%
 
     def volume(self, value):
         value = int(value)
         if not 0 <= value <= 100:
             raise ValueError("Volume must be 0-100")
-        self._call("set_property", "volume", value)
+        with self._lock:
+            self._volume = value
+            if not self._muted:
+                self._send_volume(value)
 
     def mute(self):
-        self._call("set_property", "mute", True)
+        with self._lock:
+            self._send_volume(0)
+            self._muted = True
 
     def unmute(self):
-        self._call("set_property", "mute", False)
+        with self._lock:
+            self._send_volume(self._volume)
+            self._muted = False
 
     def status(self):
+        """Last requested state; VLC itself is not queried."""
         with self._lock:
-            current = self._current()
             return {
-                "video": None if current is None else self._videos[current].name,
-                "paused": self._call("get_property", "pause"),
-                "volume": self._call("get_property", "volume"),
-                "muted": self._call("get_property", "mute"),
+                "video": None if self._stopped else self._videos[self._index].name,
+                "paused": self._paused,
+                "volume": self._volume,
+                "muted": self._muted,
             }
 
     def close(self):
         self._closing.set()
         with self._lock:
             try:
-                self._call("quit")
+                self._send("quit")
             except RuntimeError:
                 pass
             try:
                 self._process.wait(timeout=3)
             except subprocess.TimeoutExpired:
-                self._process.kill()
-                self._process.wait()
+                self._process.terminate()
+                try:
+                    self._process.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    self._process.kill()
+                    self._process.wait()
+            if self._socket is not None:
+                self._socket.close()
+                self._socket = None
             Path(SOCKET_PATH).unlink(missing_ok=True)
