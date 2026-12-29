@@ -39,6 +39,8 @@ class BLE:
     def publish(self):
         self.peripheral.publish()
 
+    def stop(self):
+        self.peripheral.mainloop.quit()
 
 # --------------------------------------------------
 # MAIN APPLICATION

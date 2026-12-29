@@ -1,58 +1,35 @@
 #!/usr/bin/env bash
+# Usage: ./setup.sh             install dependencies
+#        ./setup.sh --service   also start automatically at boot
 set -euo pipefail
+cd "$(dirname "$0")"
 
-
-sudo apt update && sudo apt upgrade -y
-
-sudo apt install -y \
-    libportaudio2 \
-    portaudio19-dev \
-    alsa-utils \
-    python3-dev
-
-sudo apt install -y \
-    python3-pip \
-    python3-venv \
-    python3-dev \
-    build-essential \
-    git \
-    libopenblas-dev \
-    portaudio19-dev \
-    alsa-utils
-
+sudo apt update
+sudo apt install -y mpv python3-dbus python3-gi python3-venv \
+    bluetooth bluez libportaudio2
 
 python3 -m venv --system-site-packages .venv
-source .venv/bin/activate
-pip install --upgrade pip
-pip install -r requirements.txt
-pip install --no-deps openwakeword
+.venv/bin/pip install --upgrade pip
+.venv/bin/pip install -r requirements.txt
 
-bluetoothctl power on
+if [[ "${1:-}" == "--service" ]]; then
+    sudo tee /etc/systemd/system/video-player.service >/dev/null <<EOF
+[Unit]
+Description=Video player with BLE and voice control
+After=bluetooth.service sound.target
+Wants=bluetooth.service
 
+[Service]
+User=$USER
+WorkingDirectory=$PWD
+ExecStart="$PWD/.venv/bin/python" main.py
+Environment=PYTHONUNBUFFERED=1
+Restart=always
+RestartSec=5
 
-
-# sudo tee /etc/systemd/system/voicecontrol.service >/dev/null <<EOF
-# [Unit]
-# Description=VoiceControl Service
-# After=network.target
-
-# [Service]
-# Type=simple
-# User=vu
-# Group=vu
-# WorkingDirectory=/home/vu/VoiceControl
-# ExecStart=SDL_VIDEODRIVER=kmsdrm /home/vu/VoiceControl/venv/bin/python3 /home/vu/VoiceControl/ui.py
-# Restart=always
-# RestartSec=5
-# Environment=PYTHONUNBUFFERED=1
-
-# [Install]
-# WantedBy=multi-user.target
-# EOF
-
-
-# sudo systemctl daemon-reload
-# sudo systemctl enable voicecontrol.service
-# sudo systemctl start voicecontrol.service
-
-# sudo systemctl restart voicecontrol.service
+[Install]
+WantedBy=multi-user.target
+EOF
+    sudo systemctl daemon-reload
+    sudo systemctl enable --now video-player.service
+fi
