@@ -9,8 +9,16 @@ RUN_BLE = True
 VIDEO_LOOPER = False    # True = loop the whole folder, no BLE or voice
 
 # Playback
-HWDEC = "auto-safe"     # try "no" if you see glitches
-MPV_EXTRA_ARGS = []     # e.g. ["--vo=gpu", "--gpu-context=drm"]
+HWDEC = "drm"           # the Pi's hardware H.265 decoder
+MPV_EXTRA_ARGS = [
+    "--vo=gpu",
+    "--gpu-context=drm",
+    "--gpu-hwdec-interop=drmprime",
+    "--dither-depth=no",
+    "--drm-connector=HDMI-A-1",
+    "--drm-mode=3840x2160@25",   # matches your 25 fps video
+    "--ao=alsa",
+]
 
 # Speech
 LANGUAGE = "en"
